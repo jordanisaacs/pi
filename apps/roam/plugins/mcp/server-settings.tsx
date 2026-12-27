@@ -36,6 +36,7 @@ import { messages } from "./messages.ts";
 import { asksSignIn, MCP_FLOW, sameTransport, statusProblem } from "./own.ts";
 import styles from "./server-settings.module.css";
 import { type SignInAsk, SignInRow } from "./sign-in-row.tsx";
+import type { McpToolPermission, McpToolPolicy } from "./tool-policy.ts";
 import { checkedTransport, draftOf, nameOf } from "./transport-draft.ts";
 import { TransportFields, TransportRows } from "./transport-fields.tsx";
 
@@ -89,6 +90,7 @@ export function McpServerSettings({ thing, held, readOnly, kept }: ThingSettings
 	const transport = useWatch(editing?.transport);
 	const signedIn = useWatch(editing?.signedIn);
 	const edit = readOnly ? undefined : editing;
+	const manage = readOnly ? undefined : held.can.manageToolPolicy;
 	const connection = useAction(edit);
 	const saving = useAction(edit);
 	if (status === undefined || tools === undefined || alias === undefined) return null;
@@ -157,10 +159,68 @@ export function McpServerSettings({ thing, held, readOnly, kept }: ThingSettings
 					onClose={() => setShowTools(false)}
 					title={t("tools")}
 				>
-					{() => <ToolList tools={tools} />}
+					{() => (
+						<Stack align="stretch" gap="small">
+							<ToolList tools={tools} />
+							{manage === undefined ? null : <ToolPermissions manage={manage} tools={tools} />}
+						</Stack>
+					)}
 				</RowSheet>
 			) : null}
 		</Stack>
+	);
+}
+
+type ManagePermissions = Access<typeof McpServerKind.contract, "manageToolPolicy">;
+
+/** Control the permissions next to the tools the server actually offers. */
+function ToolPermissions({ manage, tools }: { readonly manage: ManagePermissions; readonly tools: readonly McpTool[] }) {
+	const { t } = useMessages(messages);
+	const current = useWatch(manage.toolPolicy);
+	const [edited, setEdited] = useState<McpToolPolicy>();
+	const action = useAction(manage);
+	const draft = edited ?? current;
+	if (draft === undefined) return null;
+	const choices = <>
+		<option value="allow">{t("toolAllow")}</option>
+		<option value="ask">{t("toolAsk")}</option>
+		<option value="block">{t("toolBlock")}</option>
+	</>;
+	return (
+		<Form aria-label={t("toolPermissions")} onFormSubmit={() => {
+			if (edited === undefined || action.pending) return;
+			void action.run(async (ctx) => {
+				await manage.setToolPolicy({ policy: edited }, ctx);
+				setEdited(undefined);
+			});
+		}}>
+			<Stack align="stretch" gap="small">
+				<RowHeading>{t("toolPermissions")}</RowHeading>
+				<label>
+					{t("toolDefaultPermission")}{" "}
+					<select disabled={action.pending} value={draft.fallback} onChange={(event) =>
+						setEdited({ ...draft, fallback: event.currentTarget.value as McpToolPermission })}>
+						{choices}
+					</select>
+				</label>
+				{tools.map(({ name }) => (
+					<label key={name}>
+						<code>{name}</code>{" "}
+						<select disabled={action.pending} value={Object.hasOwn(draft.tools, name) ? draft.tools[name] : ""} onChange={(event) => {
+							const next = { ...draft.tools };
+							const value = event.currentTarget.value;
+							if (value === "") delete next[name];
+							setEdited({ ...draft, tools: value === "" ? next : { ...next, [name]: value as McpToolPermission } });
+						}}>
+							<option value="">{t("toolInheritPermission")}</option>
+							{choices}
+						</select>
+					</label>
+				))}
+				<ErrorLine text={action.error} />
+				<Button type="submit" disabled={edited === undefined || action.pending}>{t("save")}</Button>
+			</Stack>
+		</Form>
 	);
 }
 

@@ -18,11 +18,20 @@ import { messages } from "./messages.ts";
 import { placedTransport } from "./own.server.ts";
 import { MCP_FLOW, McpPrepared, personOf, runsOfTransport } from "./own.ts";
 import { McpSignIns } from "./sign-ins.ts";
+import { mcpPlugin } from "./plugin.ts";
 import { McpStore } from "./store.ts";
+import { LEGACY_TOOL_POLICY, McpToolPolicy, permissionFor } from "./tool-policy.ts";
+
+const ToolPolicy = mcpPlugin.thingValue(McpServerKind, "tool-policy", {
+	version: 1,
+	schema: McpToolPolicy,
+	empty: LEGACY_TOOL_POLICY,
+});
 
 /** Serves the MCP server kind on `host`. */
 export function serveMcpServer(host: FacetHost<PiRoamPrincipal>): void {
 	thingServer(host, McpServerKind, {
+		values: [ToolPolicy],
 		// Device policy may restrict what its servers reach (`allow`, `deny`): a server's prepared input is its transport
 		// placed, which runs its URL or its program; the store recovers a thing's fact from its document.
 		policy: {
@@ -48,6 +57,7 @@ export function serveMcpServer(host: FacetHost<PiRoamPrincipal>): void {
 			const sources = self.registry(McpSignInSources);
 			// Pinned for this object: loaded before it goes live, kept while it lives.
 			const stored = store.servers.at(thing);
+			const policy = ToolPolicy.at(self, thing);
 			/** Refuses a change of a server whose address and sign-in its source keeps. */
 			const unsourced = async (_ctx: Ctx<PiRoamPrincipal>) => {
 				if (stored.value.source === "") return;
@@ -111,7 +121,18 @@ export function serveMcpServer(host: FacetHost<PiRoamPrincipal>): void {
 					await signIns.drop({ server: thing }, ctx);
 					return null;
 				},
-				call: (args, ctx) => connection.call(args, ctx),
+				toolPolicy: () => policy.value,
+				setToolPolicy: async ({ policy: next }, ctx) => {
+					await policy.update(() => next, ctx);
+					return null;
+				},
+				call: (args, ctx) => {
+					const permission = permissionFor(policy.value.value, args.tool);
+					if (permission === "block") throw forbidden("This MCP tool is blocked by its administrator's policy.");
+					// Until the approval workflow is wired, Ask fails closed at dispatch.
+					if (permission === "ask") throw forbidden("This MCP tool requires approval, which is not yet enabled.");
+					return connection.call(args, ctx);
+				},
 			};
 		},
 		// Its input placed once before (`prepare`, or the keeper of this Pi's mcp.json), and judged by device policy.

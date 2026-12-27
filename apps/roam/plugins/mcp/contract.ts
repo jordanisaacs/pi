@@ -29,6 +29,7 @@ import {
 import { AttemptId } from "@earendil-works/pi-roam/v1/auth";
 import { messages } from "./messages.ts";
 import { mcpPlugin } from "./plugin.ts";
+import { McpToolPolicy } from "./tool-policy.ts";
 
 // The plugin's message catalog, for translations (`translations`).
 export { messages } from "./messages.ts";
@@ -119,7 +120,7 @@ export const McpAlias = str({ max: 100, pattern: "^[^\\x00-\\x1f\\x7f]*$" });
  * (people at Editor), a stdio one under the machine rule (an agent needs Work on This device); they never sign in, they
  * ask a person to (`McpSignInRequest`).
  */
-export const McpServerKind = mcpPlugin.thing("server", {
+const McpServerV1 = mcpPlugin.thing("server", {
 	version: 1,
 	make: { atLeast: { people: editor, agents: admin } },
 	state: {
@@ -164,6 +165,18 @@ export const McpServerKind = mcpPlugin.thing("server", {
 	},
 	input: McpServerInput,
 });
+
+/** Tool policy edits use their own authority, not Use or connection configuration. */
+export const McpServerKind = McpServerV1.evolve(
+	(e) => e
+		.addState("toolPolicy", McpToolPolicy)
+		.addMethod("setToolPolicy", obj({ policy: McpToolPolicy }), nul())
+		.addTick("manageToolPolicy", {
+			label: messages.message("tickManageToolPolicy"),
+			gives: ["read", "toolPolicy", "setToolPolicy"],
+		}),
+	{ atLeast: { manageToolPolicy: admin } },
+);
 
 /** An MCP server's id. */
 export type McpServerId = IdOf<typeof McpServerKind>;

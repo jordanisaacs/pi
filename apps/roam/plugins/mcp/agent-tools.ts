@@ -46,6 +46,7 @@ import { McpAlias, McpServerId, McpServerKind, type McpStatus, McpTransport, Mcp
 import { messages } from "./messages.ts";
 import { asksSignIn, firstConnect } from "./own.ts";
 import { McpSignInRequest } from "./sign-in-request.ts";
+import { McpToolPolicy } from "./tool-policy.ts";
 
 /** Where a server's id comes from, as the tools' descriptions say it. */
 const SERVER_FROM = `\`server\` from ${agentTool(Workspace.name, "things")} or a make's answer`;
@@ -97,7 +98,7 @@ export const AGENT_TOOLS: KindToolsDeclaration = {
 		"A server's own tools are in the code-mode namespace `mcp__<alias>` once it connects; read its status with " +
 		"`config`. When the status is `signIn`, ask a person with `ask_sign_in`. You never sign in yourself. " +
 		CHECK_CONNECTION,
-	tools: ({ here }) => [make(here), config(), configure(), reconnect(), askSignIn(here)],
+	tools: ({ here }) => [make(here), config(), toolPolicy(), configure(), reconnect(), askSignIn(here)],
 };
 
 /** `make`: an MCP server at a place, reached through `transport`. */
@@ -159,7 +160,22 @@ function problemText(status: McpStatus): string | null {
 	return details === "" ? words : `${words} (${details})`;
 }
 
-/** `configure`: how a server is reached and its alias, each only when given. */
+/** `tool_policy`: reads the policy with the same Admin authority that can replace it. */
+function toolPolicy() {
+	return defineTool({
+		name: "tool_policy",
+		description: `Reads an MCP server's tool policy (${SERVER_FROM}; needs Admin), using the original MCP tool names.`,
+		parameters: obj({ server: Server }),
+		structuredOutputSchema: McpToolPolicy,
+		replay: "safe",
+		execute: async ({ server }, _api, context) => answered(await chord(
+			async (ctx) => (await getThingWith(McpServerKind, server, "manageToolPolicy", ctx)).toolPolicy.value,
+			context,
+		)),
+	});
+}
+
+/** `configure`: changes a server's connection, alias or tool policy, each only when given. */
 function configure() {
 	return defineTool({
 		name: "configure",
@@ -167,14 +183,17 @@ function configure() {
 			`Changes an MCP server you may configure (${SERVER_FROM}; Admin): \`transport\` (a new ` +
 			'address drops its sign-in) and `alias` (its tools\' prefix; `""` uses its name), each only when given. ' +
 			`${TRANSPORT_NOTE} A server kept from an mcp.json file (its address is the file's) or signed in through a ` +
-			"sign-in source (`sourced`) refuses `transport`; its alias still changes. Answers `{}`.",
-		parameters: obj({ server: Server, transport: opt(McpTransportInput), alias: opt(McpAlias) }),
+			"sign-in source (`sourced`) refuses `transport`; its alias still changes. `toolPolicy` replaces the full "+
+			"tool policy (Admin). Use the original MCP tool names with `allow`, `ask`, or `block`. `ask` is not yet enabled. Answers `{}`.",
+		parameters: obj({ server: Server, transport: opt(McpTransportInput), alias: opt(McpAlias), toolPolicy: opt(McpToolPolicy) }),
 		structuredOutputSchema: obj({}),
-		execute: async ({ server, transport, alias }, _api, context) => {
+		execute: async ({ server, transport, alias, toolPolicy }, _api, context) => {
 			await chord(async (ctx) => {
 				const ref = await getThingWith(McpServerKind, server, "configure", ctx);
+				const policyRef = toolPolicy === undefined ? undefined : await getThingWith(McpServerKind, server, "manageToolPolicy", ctx);
 				if (transport !== undefined) await ref.setTransport({ transport }, ctx);
 				if (alias !== undefined) await ref.setAlias({ alias }, ctx);
+				if (toolPolicy !== undefined) await policyRef!.setToolPolicy({ policy: toolPolicy }, ctx);
 			}, context);
 			return answered({});
 		},
