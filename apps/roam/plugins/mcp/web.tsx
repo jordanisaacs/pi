@@ -12,6 +12,8 @@ import { McpServerMake } from "./server-make.tsx";
 import { McpServerSettings, McpServerStatus } from "./server-settings.tsx";
 import { McpSignInDescription, McpSignInForm } from "./sign-in-form.tsx";
 import { McpSignInRequest } from "./sign-in-request.ts";
+import { McpToolApproval } from "./tool-approval.ts";
+import { McpToolApprovalForm } from "./tool-approval-form.tsx";
 
 export default defineFacet((_host, self) => {
 	thingPage(self, McpServerKind, {
@@ -40,5 +42,6 @@ export default defineFacet((_host, self) => {
 		description: McpSignInDescription,
 		keepDraft: true,
 	});
+	requestForm(self, McpToolApproval, McpToolApprovalForm);
 	self.contribute(Translations, messages.translations);
 });

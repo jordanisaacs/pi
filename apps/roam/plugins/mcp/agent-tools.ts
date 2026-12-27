@@ -163,7 +163,7 @@ function problemText(status: McpStatus): string | null {
 /** `tool_policy`: reads the policy with the same Admin authority that can replace it. */
 function toolPolicy() {
 	return defineTool({
-		name: "tool_policy",
+		name: "tool-policy",
 		description: `Reads an MCP server's tool policy (${SERVER_FROM}; needs Admin), using the original MCP tool names.`,
 		parameters: obj({ server: Server }),
 		structuredOutputSchema: McpToolPolicy,
@@ -184,7 +184,7 @@ function configure() {
 			'address drops its sign-in) and `alias` (its tools\' prefix; `""` uses its name), each only when given. ' +
 			`${TRANSPORT_NOTE} A server kept from an mcp.json file (its address is the file's) or signed in through a ` +
 			"sign-in source (`sourced`) refuses `transport`; its alias still changes. `toolPolicy` replaces the full "+
-			"tool policy (Admin). Use the original MCP tool names with `allow`, `ask`, or `block`. `ask` is not yet enabled. Answers `{}`.",
+			"tool policy (Admin). Use the original MCP tool names with `allow`, `ask`, or `block`. `ask` asks an eligible person to approve the exact call. Answers `{}`.",
 		parameters: obj({ server: Server, transport: opt(McpTransportInput), alias: opt(McpAlias), toolPolicy: opt(McpToolPolicy) }),
 		structuredOutputSchema: obj({}),
 		execute: async ({ server, transport, alias, toolPolicy }, _api, context) => {

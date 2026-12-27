@@ -7,6 +7,7 @@ import { contribute, defineFacet, keyedEntries } from "@earendil-works/pi-roam/v
 import { ConfigFiles, serveRequestTypes } from "@earendil-works/pi-roam/v1/server";
 import { CredentialFlows, OAuthReturnReceiver } from "@earendil-works/pi-roam/v1/server/auth";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
+import { serveApprovalUse } from "./approval-use.ts";
 import { serveConnection } from "./connection.ts";
 import { McpSignInSources } from "./contract.server.ts";
 import { serveFileBoard } from "./file-board.ts";
@@ -22,12 +23,14 @@ import { mcpFilesSignInFlow, mcpSignInFlow } from "./sign-in-flow.ts";
 import { McpSignInRequest } from "./sign-in-request.ts";
 import { serveSignIns } from "./sign-ins.ts";
 import { serveStore } from "./store.ts";
+import { McpToolApproval } from "./tool-approval.ts";
 
 export default defineFacet((host, self) => {
 	// This Pi's and its administrator's mcp.json: declared here, kept as server things (`pi-file.ts`).
 	self.contribute(ConfigFiles, [McpFile]);
 	// The agents' ask for a person's sign-in at a server (`sign-in-request.ts`).
-	serveRequestTypes(self, [McpSignInRequest]);
+	serveRequestTypes(self, [McpSignInRequest, McpToolApproval]);
+	serveApprovalUse(host);
 	host.serve(McpSignInSources, {
 		// Every contribution's sources by name, the first by plugin name keeping one, a second reported.
 		compose: (table, { report }) => {

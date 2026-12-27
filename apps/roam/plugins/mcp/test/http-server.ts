@@ -13,6 +13,7 @@ import { type FakeState, type FakeTool, FIRST_TOOLS, respond } from "./fake-tool
 export type HttpMcp = {
 	readonly url: string;
 	connects(): number;
+	toolCalls(): readonly { name: string; arguments?: unknown }[];
 	refuse(status: number): void;
 	stallListing(): () => void;
 	/** Answers only requests carrying `Authorization: Bearer <token>` from now (`undefined`: any). */
@@ -35,6 +36,7 @@ export async function httpMcp(
 	let bearer: string | undefined;
 	const authorizations: string[] = [];
 	let connects = 0;
+	const toolCalls: { name: string; arguments?: unknown }[] = [];
 	const server = createServer((request, response) => {
 		if (request.headers.authorization !== undefined) authorizations.push(request.headers.authorization);
 		if (bearer !== undefined && request.headers.authorization !== `Bearer ${bearer}`) {
@@ -55,6 +57,7 @@ export async function httpMcp(
 		request.on("end", async () => {
 			const message = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 			if (message.method === "initialize") connects++;
+			if (message.method === "tools/call") toolCalls.push(message.params);
 			if (message.method === "tools/list") await stalled;
 			const { reply } = respond(message, state);
 			if (reply === undefined) response.writeHead(202).end();
@@ -66,6 +69,7 @@ export async function httpMcp(
 	return {
 		url: `http://127.0.0.1:${port}/mcp`,
 		connects: () => connects,
+		toolCalls: () => toolCalls,
 		refuse: (status) => {
 			refusing = status;
 		},

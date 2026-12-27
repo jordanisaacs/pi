@@ -80,6 +80,15 @@ if (status === "signIn") await tools.pi__mcp__server__ask_sign_in({ server, why:
 
 ## For people
 
+- **Tools → Tool permissions** on an MCP server thing is available to Admin. Set a rule for each original tool name,
+  and a default for unconfigured tools. Existing servers keep an Allow default until an Admin changes it.
+  - **Allow** calls the tool without prompting. **Block** refuses it at the server.
+  - **Ask** parks the call and opens an approval card in the requesting conversation and Inbox of eligible people.
+    Review the complete arguments and approve once, or reject. Approval is for that session, server, connection,
+    tool and arguments. Its use is recorded before dispatch, so a lost response cannot cause an automatic replay.
+  - A tool policy change or reconnect while waiting invalidates the approval. Request cards expire after 15 minutes.
+    File-based session MCP entries have no per-tool policy; add a server thing for a managed connection.
+
 - **+ New → MCP server** in a place's Settings: "Connects through" a Web address (`https://example.com/mcp`) or a
   Program on This device (a command such as `npx -y @modelcontextprotocol/server-everything`, and a full folder path,
   the home folder without one). Pi starts the program on This device, as the account Pi runs as, and talks to it over

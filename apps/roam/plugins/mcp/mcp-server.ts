@@ -8,9 +8,11 @@
 // by every holder and ends with its last holder. Device policy may restrict what its servers reach: a make's input is
 // prepared (its transport placed) once, judged, and handed to `making`.
 
-import { type Ctx, type FacetHost, forbidden, invalid, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
-import { callerOf, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { createHash } from "node:crypto";
+import { type Ctx, type FacetHost, forbidden, invalid, obj, type PiRoamPrincipal, str, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { callerOf, RequestOutcomeOf, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { CredentialSignIns } from "@earendil-works/pi-roam/v1/server/auth";
+import { ApprovalUse } from "./approval-use.ts";
 import { McpConnection } from "./connection.ts";
 import { McpSignInSources } from "./contract.server.ts";
 import { McpServerKind } from "./contract.ts";
@@ -20,12 +22,14 @@ import { MCP_FLOW, McpPrepared, personOf, runsOfTransport } from "./own.ts";
 import { McpSignIns } from "./sign-ins.ts";
 import { mcpPlugin } from "./plugin.ts";
 import { McpStore } from "./store.ts";
+import { approves, DISPATCH_WINDOW, reviewArguments } from "./tool-approval.ts";
 import { LEGACY_TOOL_POLICY, McpToolPolicy, permissionFor } from "./tool-policy.ts";
 
 const ToolPolicy = mcpPlugin.thingValue(McpServerKind, "tool-policy", {
-	version: 1,
-	schema: McpToolPolicy,
-	empty: LEGACY_TOOL_POLICY,
+	version: 2,
+	schema: obj({ policy: McpToolPolicy, revision: str() }),
+	empty: { policy: LEGACY_TOOL_POLICY, revision: "initial" },
+	migrate: (policy) => ({ policy: policy as McpToolPolicy, revision: "migrated" }),
 });
 
 /** Serves the MCP server kind on `host`. */
@@ -58,6 +62,15 @@ export function serveMcpServer(host: FacetHost<PiRoamPrincipal>): void {
 			// Pinned for this object: loaded before it goes live, kept while it lives.
 			const stored = store.servers.at(thing);
 			const policy = ToolPolicy.at(self, thing);
+			const permissionForTool = (tool: string) => permissionFor(policy.value.value.policy, tool);
+			// The request is for this server incarnation, endpoint, sign-in, schema and policy revision.
+			// Do not put sign-in references or transport configuration into the approval card or receipt.
+			const scopeFor = (tool: string) => {
+				const { life, transport, source, token } = stored.value;
+				return createHash("sha256").update(JSON.stringify([
+					life, transport, source, token, policy.value.value.revision, connection.generation.value, connection.inputSchemas.value[tool],
+				])).digest("hex");
+			};
 			/** Refuses a change of a server whose address and sign-in its source keeps. */
 			const unsourced = async (_ctx: Ctx<PiRoamPrincipal>) => {
 				if (stored.value.source === "") return;
@@ -121,17 +134,35 @@ export function serveMcpServer(host: FacetHost<PiRoamPrincipal>): void {
 					await signIns.drop({ server: thing }, ctx);
 					return null;
 				},
-				toolPolicy: () => policy.value,
+				toolPolicy: () => self.derive([policy.value], ([storedPolicy]) => storedPolicy.policy),
 				setToolPolicy: async ({ policy: next }, ctx) => {
-					await policy.update(() => next, ctx);
+					const revision = uuidv7();
+					await policy.update(() => ({ policy: next, revision }), ctx);
 					return null;
 				},
 				call: (args, ctx) => {
-					const permission = permissionFor(policy.value.value, args.tool);
+					const permission = permissionForTool(args.tool);
 					if (permission === "block") throw forbidden("This MCP tool is blocked by its administrator's policy.");
-					// Until the approval workflow is wired, Ask fails closed at dispatch.
-					if (permission === "ask") throw forbidden("This MCP tool requires approval, which is not yet enabled.");
+					if (permission === "ask") throw forbidden("This MCP tool requires approval.");
 					return connection.call(args, ctx);
+				},
+				toolDecision: ({ tool }) => ({ permission: permissionForTool(tool), scope: scopeFor(tool) }),
+				callApproved: async ({ request, tool, arguments: args }, ctx) => {
+					if (caller.kind !== "agent") throw forbidden("Only the asking session can use an MCP approval.");
+					const generation = connection.generation.value;
+					const scope = scopeFor(tool);
+					const review = reviewArguments(args);
+					const validScope = () => permissionForTool(tool) === "ask" && scopeFor(tool) === scope;
+					if (!validScope() || review === undefined) throw forbidden("The MCP approval no longer applies.");
+					const outcome = (await ctx.get(RequestOutcomeOf, { request })).outcome.value;
+					const isCurrent = () => outcome.kind === "resolved" && Date.now() >= outcome.at && Date.now() - outcome.at < DISPATCH_WINDOW;
+					if (outcome.kind !== "resolved" || !isCurrent() || !approves(outcome.result, {
+						server: thing, session: caller.session, tool, arguments: review, scope,
+					})) throw forbidden("This MCP call has no matching, current approval.");
+					await (await ctx.get(ApprovalUse, {})).take({ request }, ctx);
+					// A change during the durable claim refuses the call; the claimed approval is still spent.
+					if (!validScope() || !isCurrent()) throw forbidden("The MCP approval no longer applies.");
+					return connection.call({ tool, arguments: args, generation }, ctx);
 				},
 			};
 		},

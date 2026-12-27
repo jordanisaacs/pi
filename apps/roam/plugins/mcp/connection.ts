@@ -26,6 +26,7 @@ import {
 	type Context,
 	type Ctx,
 	type FacetHost,
+	forbidden,
 	invalid,
 	map,
 	method,
@@ -43,6 +44,7 @@ import {
 	untilAborted,
 	type Writable,
 	withCancel,
+	uuidv7,
 } from "@earendil-works/pi-roam/v1";
 import {
 	blockMessage,
@@ -71,7 +73,7 @@ import {
 } from "@earendil-works/pi-roam/v1/server";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { type McpSignInSource, McpSignInSources } from "./contract.server.ts";
-import { McpServerId, McpServerKind, McpStatus, McpTool, McpToolCall } from "./contract.ts";
+import { McpServerId, McpServerKind, McpStatus, McpTool, McpToolCallFields } from "./contract.ts";
 import { PI_CLIENT, SecretOAuthStore } from "./credential.ts";
 import { FIRST_PAUSE_MS, followTools, type ListedTool, type Listing, owned, pauseAfter } from "./mcp-session.ts";
 import { messages } from "./messages.ts";
@@ -93,6 +95,7 @@ export const McpConnection = mcpPlugin.local("connection", {
 	params: { server: McpServerId },
 	members: {
 		status: McpStatus,
+		generation: str(),
 		tools: arr(McpTool),
 		inputSchemas: map(unknown()),
 		/** The listed tools' output JSON Schemas by tool name, of those that declare one. */
@@ -102,7 +105,7 @@ export const McpConnection = mcpPlugin.local("connection", {
 		/** Starts the connection over now. */
 		reconnect: method(undefined, nul()),
 		/** Calls a tool while connected (refused otherwise): the server's `CallToolResult`. */
-		call: method(McpToolCall, unknown()),
+		call: method(obj({ ...McpToolCallFields, generation: opt(str()) }), unknown()),
 		/** The server's last challenge at its address now (a 401's), for a sign-in there: its metadata and scope. */
 		challenge: method(undefined, Challenge),
 	},
@@ -114,6 +117,7 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 		const store = self.get(McpStore, {});
 		const runtime = self.registry(ServerRuntime);
 		const status = self.writable<McpStatus>(FIRST_CONNECT);
+		const generation = self.writable("");
 		const tools = self.writable<readonly ListedTool[]>(NO_TOOLS);
 		const instructions = self.writable("");
 		const secrets = self.get(Secrets, {});
@@ -129,6 +133,7 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 			follow: (context: Context) => signIns.followSource({ server }, context),
 			refusedMoves: signIns.refusedMoves,
 			status,
+			generation,
 			tools,
 			instructions,
 			home: () => runtime.value.home,
@@ -144,6 +149,7 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 		return {
 			// A native writable becomes state through a derive (state carries Chord's ops).
 			status: self.derive([status], ([value]) => value),
+			generation: self.derive([generation], ([value]) => value),
 			tools: self.derive([tools], ([value]) =>
 				value.map(({ name, title, description }) => ({ name, title, description })),
 			),
@@ -160,7 +166,7 @@ export function serveConnection(host: FacetHost<PiRoamPrincipal>): void {
 				attempts.restart();
 				return null;
 			},
-			call: ({ tool, arguments: args }, ctx) => attempts.call(tool, args, ctx),
+			call: ({ tool, arguments: args, generation }, ctx) => attempts.call(tool, args, ctx, generation),
 			challenge: async () => attempts.challenge(),
 		};
 	});
@@ -215,6 +221,7 @@ type Parts = {
 	readonly server: McpServerId;
 	readonly secrets: Reference<typeof Secrets>;
 	readonly status: Writable<McpStatus>;
+	readonly generation: Writable<string>;
 	readonly tools: Writable<readonly ListedTool[]>;
 	readonly instructions: Writable<string>;
 	readonly home: () => string;
@@ -317,6 +324,7 @@ class Attempts {
 	/** Ends the attempt under way (no call goes to it any more): the loop starts the next at once. */
 	restart(): void {
 		this.#live = undefined;
+		this.#parts.generation.set("");
 		this.#attempt?.cancel();
 	}
 
@@ -335,7 +343,7 @@ class Attempts {
 	}
 
 	/** Calls `tool` with `args` while connected, for `ctx`'s caller; a failure outside JSON-RPC checks the server. */
-	async call(tool: string, args: Record<string, unknown>, ctx: Ctx<PiRoamPrincipal>): Promise<unknown> {
+	async call(tool: string, args: Record<string, unknown>, ctx: Ctx<PiRoamPrincipal>, generation?: string): Promise<unknown> {
 		const live = this.#live;
 		const captured = this.#captured;
 		if (captured !== undefined) this.#admit(captured);
@@ -343,6 +351,9 @@ class Attempts {
 			throw invalid("args", `mcp: server ${this.#parts.server} is not connected`, {
 				message: messages.message("notConnected"),
 			});
+		}
+		if (generation !== undefined && generation !== this.#parts.generation.value) {
+			throw forbidden("The MCP connection changed after approval.");
 		}
 		const signal = ctx.abortSignal;
 		try {
@@ -409,6 +420,7 @@ class Attempts {
 			outcome = { kind: "failed", error };
 		} finally {
 			this.#live = undefined;
+			this.#parts.generation.set("");
 			this.#captured = undefined;
 			// A connect the attempt's end left behind goes on: closed here and waited for, so its program is gone first.
 			await client?.close();
@@ -449,6 +461,7 @@ class Attempts {
 		this.#parts.tools.set(tools);
 		this.#parts.instructions.set(instructions);
 		this.#live = { client, check };
+		this.#parts.generation.set(uuidv7());
 		this.#parts.status.set(CONNECTED);
 	}
 

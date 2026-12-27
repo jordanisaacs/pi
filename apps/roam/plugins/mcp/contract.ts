@@ -19,6 +19,7 @@ import {
 	obj,
 	opt,
 	Problem,
+	type RequestId,
 	type Static,
 	str,
 	TypedPath,
@@ -29,7 +30,7 @@ import {
 import { AttemptId } from "@earendil-works/pi-roam/v1/auth";
 import { messages } from "./messages.ts";
 import { mcpPlugin } from "./plugin.ts";
-import { McpToolPolicy } from "./tool-policy.ts";
+import { McpToolPermission, McpToolPolicy } from "./tool-policy.ts";
 
 // The plugin's message catalog, for translations (`translations`).
 export { messages } from "./messages.ts";
@@ -87,7 +88,8 @@ export const McpTool = obj({ name: str(), title: str(), description: str() });
 export type McpTool = Static<typeof McpTool>;
 
 /** A tool to call: its name and its arguments (an object, as the tool's input schema says). */
-export const McpToolCall = obj({ tool: str({ min: 1, max: 1024 }), arguments: map(unknown()) });
+export const McpToolCallFields = { tool: str({ min: 1, max: 1024 }), arguments: map(unknown()) };
+export const McpToolCall = obj(McpToolCallFields);
 
 /**
  * What a make hands over: how the server is reached, and the sign-in source it reaches it with (`source`, a name in
@@ -167,7 +169,7 @@ const McpServerV1 = mcpPlugin.thing("server", {
 });
 
 /** Tool policy edits use their own authority, not Use or connection configuration. */
-export const McpServerKind = McpServerV1.evolve(
+const McpServerV2 = McpServerV1.evolve(
 	(e) => e
 		.addState("toolPolicy", McpToolPolicy)
 		.addMethod("setToolPolicy", obj({ policy: McpToolPolicy }), nul())
@@ -176,6 +178,14 @@ export const McpServerKind = McpServerV1.evolve(
 			gives: ["read", "toolPolicy", "setToolPolicy"],
 		}),
 	{ atLeast: { manageToolPolicy: admin } },
+);
+
+export const McpServerKind = McpServerV2.evolve((e) => e
+	.addMethod("toolDecision", obj({ tool: McpToolCallFields.tool }), obj({ permission: McpToolPermission, scope: str() }))
+	.addMethod("callApproved", obj({ ...McpToolCallFields, request: str<RequestId>({ min: 1, max: 200 }) }), unknown())
+	.changeTick("use", {
+		gives: ["read", "inputSchemas", "outputSchemas", "instructions", "call", "toolDecision", "callApproved"],
+	}),
 );
 
 /** An MCP server's id. */

@@ -21,11 +21,13 @@ import {
 	defineFacet,
 	forbidden,
 	type NativeWatchable,
+	type RequestId,
+	type SessionId,
 	until,
 	untilAborted,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import { createMcpToolName, type ToolNamespace, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import { createMcpToolName, raiseAsAgents, RequestSettled, type ToolNamespace, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { MachineFetches, MachineProcesses } from "@earendil-works/pi-roam/v1/worker/environments";
 import {
 	againWhen,
@@ -50,6 +52,9 @@ import { McpFilesKind } from "./files-kind.ts";
 import { firstConnect } from "./own.ts";
 import { mcpPlugin } from "./plugin.ts";
 import { McpSettingsServers } from "./settings-servers.ts";
+import { approves, McpToolApproval, reviewArguments } from "./tool-approval.ts";
+
+const APPROVAL = mcpPlugin.id("tool-approval-memo");
 
 /** An MCP server the agents hold. */
 type Held = HeldThing<typeof McpServerKind>;
@@ -65,48 +70,51 @@ export default defineFacet((host, self) => {
 	// The facet's file servers (a reload's facet has its own): the parts read them, an object of their own follows the
 	// open harness for them (a registry is read from an object's `self`).
 	const files = new FileServers();
-	thingHarness(self, McpServerKind, (things) => {
-		const servers = serversOf(things);
-		const taken = new Set(servers.map(({ part }) => part));
-		const fromFiles = fileTools(files, taken);
-		const entries = [...servers.flatMap(thingEntries), ...fromFiles.entries];
-		// A name two tools would share (`a-b` and `a_b`) gets pi-mcp's hash for both, whatever the listing's order: a
-		// relisting never hands a script's name to another tool.
-		const plainOf = (entry: ToolEntry) => createMcpToolName(entry.part, entry.tool);
-		const shared = new Set<string>();
-		const seen = new Set<string>();
-		for (const entry of entries) {
-			const plain = plainOf(entry);
-			(seen.has(plain) ? shared : seen).add(plain);
-		}
-		const tools = entries.map((entry) => {
-			const plain = plainOf(entry);
-			return entry.make(shared.has(plain) ? createMcpToolName(entry.part, entry.tool, () => true) : plain);
-		});
-		const followed: NativeWatchable<unknown>[] = servers.flatMap(({ held, use }) => [
-			held.ref.name,
-			use.alias,
-			use.inputSchemas,
-			use.instructions,
-		]);
-		// A server's name and alias, its schemas (made anew at each listing, with its tools) and its instructions,
-		// compared by identity: a change gives the part again; so does a file server's start, stop or listing.
-		const named = againWhen(followed, (value) => value);
-		// A first connect that fails: the server's tools are no longer coming.
-		const connected = againWhen(
-			servers.map(({ use }) => use.status),
-			(status) => firstConnect(status),
-		);
-		const again: NonNullable<HarnessPart["again"]> = (refresh) => {
-			const stops = [named(refresh), connected(refresh), files.onTools(refresh)];
-			return () => {
-				for (const stop of stops) stop();
+	contribute(host, mcpPlugin.id("named-tools"), (part) => {
+		const session = part.registry(WorkerRuntime).value.session;
+		thingHarness(part, McpServerKind, (things) => {
+			const servers = serversOf(things);
+			const taken = new Set(servers.map(({ part }) => part));
+			const fromFiles = fileTools(files, taken);
+			const entries = [...servers.flatMap((server) => thingEntries(server, session)), ...fromFiles.entries];
+			// A name two tools would share (`a-b` and `a_b`) gets pi-mcp's hash for both, whatever the listing's order: a
+			// relisting never hands a script's name to another tool.
+			const plainOf = (entry: ToolEntry) => createMcpToolName(entry.part, entry.tool);
+			const shared = new Set<string>();
+			const seen = new Set<string>();
+			for (const entry of entries) {
+				const plain = plainOf(entry);
+				(seen.has(plain) ? shared : seen).add(plain);
+			}
+			const tools = entries.map((entry) => {
+				const plain = plainOf(entry);
+				return entry.make(shared.has(plain) ? createMcpToolName(entry.part, entry.tool, () => true) : plain);
+			});
+			const followed: NativeWatchable<unknown>[] = servers.flatMap(({ held, use }) => [
+				held.ref.name,
+				use.alias,
+				use.inputSchemas,
+				use.instructions,
+			]);
+			// A server's name and alias, its schemas (made anew at each listing, with its tools) and its instructions,
+			// compared by identity: a change gives the part again; so does a file server's start, stop or listing.
+			const named = againWhen(followed, (value) => value);
+			// A first connect that fails: the server's tools are no longer coming.
+			const connected = againWhen(
+				servers.map(({ use }) => use.status),
+				(status) => firstConnect(status),
+			);
+			const again: NonNullable<HarnessPart["again"]> = (refresh) => {
+				const stops = [named(refresh), connected(refresh), files.onTools(refresh)];
+				return () => {
+					for (const stop of stops) stop();
+				};
 			};
-		};
-		// Ready once the file servers at the conversations' locations started and connected or failed once, at most 1 s
-		// for the connects: a server slow to start gives its tools at a later request (`FileServers.ready`).
-		const namespaces = [...servers.flatMap(pendingNamespace), ...fromFiles.pending];
-		return { tools, namespaces, again, ready: (context) => files.ready(context) };
+			// Ready once the file servers at the conversations' locations started and connected or failed once, at most 1 s
+			// for the connects: a server slow to start gives its tools at a later request (`FileServers.ready`).
+			const namespaces = [...servers.flatMap(pendingNamespace), ...fromFiles.pending];
+			return { tools, namespaces, again, ready: (context) => files.ready(context) };
+		});
 	});
 	// The kinds' own tools: the server's (make, read, configure, reconnect, ask_sign_in) beside its servers' tools, the
 	// mcp.json switches' (make, read, set).
@@ -249,14 +257,14 @@ function pendingNamespace({ held, use, part }: Server): ToolNamespace[] {
 }
 
 /** The tools `server` lists, each a `ToolEntry` (those whose input schema is no object left out). */
-function thingEntries(server: Server): ToolEntry[] {
+function thingEntries(server: Server, session: SessionId): ToolEntry[] {
 	const { held, use, part } = server;
 	const namespace = namespaceOf(part, held.ref.name.value, "", use.instructions.value);
 	const schemas = use.inputSchemas.value;
 	return use.tools.value.flatMap((tool) => {
 		const schema = schemas[tool.name];
 		return isObject(schema)
-			? [{ part, tool: tool.name, make: (name: string) => ({ ...mcpTool(server, tool, schema), name, namespace }) }]
+			? [{ part, tool: tool.name, make: (name: string) => ({ ...mcpTool(server, tool, schema, session), name, namespace }) }]
 			: [];
 	});
 }
@@ -269,12 +277,13 @@ function mcpTool(
 	{ held, use }: Server,
 	tool: McpTool,
 	schema: Record<string, unknown>,
+	session: SessionId,
 ): Omit<CodeModeTool, "name" | "namespace"> {
 	const server = held.ref.name.value;
 	return {
 		thing: held.thing,
 		...toolShape(server, tool, schema, use.outputSchemas.value[tool.name]),
-		execute: async (args, _api, context) => {
+		execute: async (args, api, context) => {
 			// Loading (a link down a moment, a reload) says nothing about access: the call waits until it settles; in
 			// every other state but live the grant is only its last value: refused.
 			if (held.ref.state.value.kind === "loading") await settled(held.ref.state, context);
@@ -285,8 +294,33 @@ function mcpTool(
 				throw forbidden(`mcp: MCP server "${server}" no longer lists the tool ${tool.name}`);
 			}
 			// Durable checked `args` against `parameters`, an object schema; its type can't follow a runtime schema.
-			const called = await use.call({ tool: tool.name, arguments: args as Record<string, unknown> }, context);
-			return answerOf(server, tool.name, called);
+			const call = { tool: tool.name, arguments: args as Record<string, unknown> };
+			const decision = await use.toolDecision({ tool: tool.name }, context);
+			const asked = await api.memo<{ request: RequestId; scope: string }>(APPROVAL, context);
+			if (decision.permission === "block") throw forbidden("This MCP tool is blocked by its administrator's policy.");
+			if (asked === undefined && decision.permission === "allow") {
+				return answerOf(server, tool.name, await use.call(call, context));
+			}
+			if (decision.permission !== "ask" || (asked !== undefined && asked.scope !== decision.scope)) {
+				throw forbidden("The MCP tool policy or connection changed while waiting. Start a new call.");
+			}
+			const review = reviewArguments(args);
+			if (review === undefined) throw forbidden("The MCP arguments are too large to review in full.");
+			const input = { server: held.thing, serverName: server, session, tool: tool.name, arguments: review, scope: decision.scope };
+			if (asked !== undefined) {
+				const settled = await api.readSignal(RequestSettled, asked.request, context);
+				if (settled?.kind === "value") {
+					if (settled.value.status !== "resolved" || !approves(settled.value.result, input)) {
+						throw forbidden("The MCP call was not approved.");
+					}
+					const called = await use.callApproved({ ...call, request: asked.request }, context);
+					return answerOf(server, tool.name, called);
+				}
+			}
+			const receipt = await raiseAsAgents(McpToolApproval, { input, why: "This MCP tool requires approval before it can run." }, context);
+			if (asked === undefined) await api.memo(APPROVAL, { request: receipt.request, scope: decision.scope }, context);
+			if (receipt.status !== "open" && receipt.status !== "resolved") throw forbidden("The MCP call was not approved.");
+			return { kind: "sleep", signals: [RequestSettled.key(receipt.request)] };
 		},
 	};
 }
